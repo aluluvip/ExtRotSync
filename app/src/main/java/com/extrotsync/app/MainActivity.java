@@ -15,10 +15,12 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -37,6 +39,11 @@ public class MainActivity extends Activity {
     private static final String KEY_PORTRAIT_ROT = "portrait_rot";
     private static final String KEY_LANDSCAPE_ROT = "landscape_rot";
     private static final String KEY_FORCE_ALL_APPS = "force_all_apps";
+    private static final String KEY_AUTO_APPLY_RES = "auto_apply_res";
+    private static final String KEY_RES_PRESET = "res_preset"; // "native", "1080p", "2k", "4k", "custom"
+    private static final String KEY_RES_WIDTH = "res_width";
+    private static final String KEY_RES_HEIGHT = "res_height";
+    private static final String KEY_RES_DPI = "res_dpi";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -49,9 +56,15 @@ public class MainActivity extends Activity {
     private int portraitRot = 3;
     private int landscapeRot = 0;
     private boolean forceAllApps = true;
+    private boolean autoApplyRes = false;
+    private String resPreset = "2k";
+    private int resWidth = 1440;
+    private int resHeight = 2560;
+    private int resDpi = 420;
 
     private TextView tvShizukuStatus;
     private TextView tvDaemonStatus;
+    private TextView tvResolutionInfo;
     private TextView tvDisplayInfo;
     private TextView tvLog;
     private Button btnPrimary;
@@ -61,7 +74,17 @@ public class MainActivity extends Activity {
     private Button btnPort90;
     private Button btnLand0;
     private Button btnLand180;
+    private Button btnPresetNative;
+    private Button btnPreset1080;
+    private Button btnPreset2k;
+    private Button btnPreset4k;
+    private Button btnApplyRes;
+    private Button btnResetRes;
+    private EditText etWidth;
+    private EditText etHeight;
+    private EditText etDpi;
     private Switch swForceRotate;
+    private Switch swAutoRes;
 
     private Shizuku.UserServiceArgs userServiceArgs;
 
@@ -116,6 +139,11 @@ public class MainActivity extends Activity {
         portraitRot = prefs.getInt(KEY_PORTRAIT_ROT, 3);
         landscapeRot = prefs.getInt(KEY_LANDSCAPE_ROT, 0);
         forceAllApps = prefs.getBoolean(KEY_FORCE_ALL_APPS, true);
+        autoApplyRes = prefs.getBoolean(KEY_AUTO_APPLY_RES, false);
+        resPreset = prefs.getString(KEY_RES_PRESET, "2k");
+        resWidth = prefs.getInt(KEY_RES_WIDTH, 1440);
+        resHeight = prefs.getInt(KEY_RES_HEIGHT, 2560);
+        resDpi = prefs.getInt(KEY_RES_DPI, 420);
 
         userServiceArgs = new Shizuku.UserServiceArgs(
                 new ComponentName(this, ShellUserService.class))
@@ -168,6 +196,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setFocusableInTouchMode(true);
         int pad = dp(20);
         root.setPadding(pad, dp(42), pad, dp(28));
         scrollView.addView(root);
@@ -181,7 +210,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("自动同步外接便携屏横竖方向并防画面偏移（v" + BuildConfig.VERSION_NAME + "）");
+        subtitle.setText("外接便携屏自动旋转 + 分辨率控制（v" + BuildConfig.VERSION_NAME + "）");
         subtitle.setTextColor(Color.parseColor("#8D99AE"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setPadding(0, dp(4), 0, dp(18));
@@ -193,6 +222,7 @@ public class MainActivity extends Activity {
 
         tvShizukuStatus = makeInfoRow(statusCard, "Shizuku 状态", "检测中...");
         tvDaemonStatus = makeInfoRow(statusCard, "同步服务", "未检测");
+        tvResolutionInfo = makeInfoRow(statusCard, "主屏分辨率", "未检测");
         tvDisplayInfo = makeInfoRow(statusCard, "屏幕状态", "等待连接 Shizuku");
 
         // Primary Button
@@ -225,7 +255,7 @@ public class MainActivity extends Activity {
         secRow.addView(btnRefresh, halfRight);
         btnRefresh.setOnClickListener(v -> refreshStatus());
 
-        // Force Rotate Card (for portrait-locked apps like Douyin)
+        // Force Rotate Card
         LinearLayout forceCard = makeCard();
         LinearLayout.LayoutParams forceCardLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -249,7 +279,7 @@ public class MainActivity extends Activity {
         forceTextCol.addView(forceTitle);
 
         TextView forceDesc = new TextView(this);
-        forceDesc.setText("让抖音等锁竖屏 App 也能横竖旋转（无需开 SecondScreen）");
+        forceDesc.setText("让抖音等锁竖屏 App 也能横竖旋转");
         forceDesc.setTextColor(Color.parseColor("#94A3B8"));
         forceDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         forceDesc.setPadding(0, dp(3), dp(8), 0);
@@ -259,6 +289,115 @@ public class MainActivity extends Activity {
         swForceRotate.setChecked(forceAllApps);
         swForceRotate.setOnCheckedChangeListener((buttonView, isChecked) -> onForceRotateToggle(isChecked));
         forceRow.addView(swForceRotate);
+
+        // Resolution & DPI Card (Replaces SecondScreen)
+        LinearLayout resCard = makeCard();
+        LinearLayout.LayoutParams resCardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        resCardLp.topMargin = dp(16);
+        root.addView(resCard, resCardLp);
+
+        TextView resTitle = new TextView(this);
+        resTitle.setText("分辨率与 DPI 设置（可替代 SecondScreen）");
+        resTitle.setTextColor(Color.parseColor("#E2E8F0"));
+        resTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        resTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        resCard.addView(resTitle);
+
+        TextView resSub = new TextView(this);
+        resSub.setText("按竖屏短边 × 长边填写，如 2K 屏填 1440 × 2560，4K 填 2160 × 3840");
+        resSub.setTextColor(Color.parseColor("#94A3B8"));
+        resSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        resSub.setPadding(0, dp(3), 0, dp(10));
+        resCard.addView(resSub);
+
+        // Presets row
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        resCard.addView(presetRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        btnPresetNative = makeButton("原生", "#1E293B", "#E2E8F0");
+        btnPreset1080 = makeButton("1080P", "#1E293B", "#E2E8F0");
+        btnPreset2k = makeButton("2K 推荐", "#1E293B", "#E2E8F0");
+        btnPreset4k = makeButton("4K", "#1E293B", "#E2E8F0");
+
+        Button[] presetBtns = new Button[]{btnPresetNative, btnPreset1080, btnPreset2k, btnPreset4k};
+        for (int i = 0; i < presetBtns.length; i++) {
+            presetBtns[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            if (i > 0) plp.leftMargin = dp(6);
+            presetRow.addView(presetBtns[i], plp);
+        }
+
+        btnPresetNative.setOnClickListener(v -> selectPreset("native", 1080, 1920, 420));
+        btnPreset1080.setOnClickListener(v -> selectPreset("1080p", 1080, 1920, 420));
+        btnPreset2k.setOnClickListener(v -> selectPreset("2k", 1440, 2560, 420));
+        btnPreset4k.setOnClickListener(v -> selectPreset("4k", 2160, 3840, 480));
+
+        // Custom inputs row
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams inRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        inRowLp.topMargin = dp(10);
+        resCard.addView(inputRow, inRowLp);
+
+        etWidth = makeNumberInput("宽(短边)", String.valueOf(resWidth));
+        etHeight = makeNumberInput("高(长边)", String.valueOf(resHeight));
+        etDpi = makeNumberInput("DPI", String.valueOf(resDpi));
+
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        wLp.rightMargin = dp(6);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        hLp.rightMargin = dp(6);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, dp(42), 0.85f);
+        inputRow.addView(etWidth, wLp);
+        inputRow.addView(etHeight, hLp);
+        inputRow.addView(etDpi, dLp);
+
+        // Apply / Reset buttons
+        LinearLayout resActionRow = new LinearLayout(this);
+        resActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams resActLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        resActLp.topMargin = dp(10);
+        resCard.addView(resActionRow, resActLp);
+
+        btnApplyRes = makeButton("应用分辨率与 DPI", "#2563EB", "#FFFFFF");
+        LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(0, dp(42), 1.3f);
+        applyLp.rightMargin = dp(6);
+        resActionRow.addView(btnApplyRes, applyLp);
+        btnApplyRes.setOnClickListener(v -> applyResolutionFromInputs());
+
+        btnResetRes = makeButton("恢复原生默认", "#334155", "#E2E8F0");
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        resetLp.leftMargin = dp(6);
+        resActionRow.addView(btnResetRes, resetLp);
+        btnResetRes.setOnClickListener(v -> resetResolution());
+
+        // Auto apply/reset switch
+        LinearLayout autoResRow = new LinearLayout(this);
+        autoResRow.setOrientation(LinearLayout.HORIZONTAL);
+        autoResRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams autoResLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        autoResLp.topMargin = dp(12);
+        resCard.addView(autoResRow, autoResLp);
+
+        TextView autoResText = new TextView(this);
+        autoResText.setText("启停同步时自动应用 / 恢复分辨率");
+        autoResText.setTextColor(Color.parseColor("#CBD5E1"));
+        autoResText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        autoResRow.addView(autoResText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        swAutoRes = new Switch(this);
+        swAutoRes.setChecked(autoApplyRes);
+        swAutoRes.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            autoApplyRes = isChecked;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(KEY_AUTO_APPLY_RES, isChecked).apply();
+        });
+        autoResRow.addView(swAutoRes);
 
         // Angle Settings Card
         LinearLayout angleCard = makeCard();
@@ -349,6 +488,26 @@ public class MainActivity extends Activity {
 
         setContentView(scrollView);
         updateAngleButtons();
+        updatePresetButtons();
+    }
+
+    private EditText makeNumberInput(String hint, String value) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setText(value);
+        et.setHintTextColor(Color.parseColor("#64748B"));
+        et.setTextColor(Color.parseColor("#F8FAFC"));
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        et.setGravity(Gravity.CENTER);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER);
+        et.setSingleLine(true);
+        et.setPadding(dp(8), dp(6), dp(8), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#0F172A"));
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), Color.parseColor("#334155"));
+        et.setBackground(bg);
+        return et;
     }
 
     private LinearLayout makeCard() {
@@ -407,6 +566,110 @@ public class MainActivity extends Activity {
         setButtonBg(btnPort90, portraitRot == 1 ? "#2563EB" : "#1E293B");
         setButtonBg(btnLand0, landscapeRot == 0 ? "#2563EB" : "#1E293B");
         setButtonBg(btnLand180, landscapeRot == 2 ? "#2563EB" : "#1E293B");
+    }
+
+    private void updatePresetButtons() {
+        setButtonBg(btnPresetNative, "native".equals(resPreset) ? "#2563EB" : "#1E293B");
+        setButtonBg(btnPreset1080, "1080p".equals(resPreset) ? "#2563EB" : "#1E293B");
+        setButtonBg(btnPreset2k, "2k".equals(resPreset) ? "#2563EB" : "#1E293B");
+        setButtonBg(btnPreset4k, "4k".equals(resPreset) ? "#2563EB" : "#1E293B");
+    }
+
+    private void selectPreset(String preset, int w, int h, int dpi) {
+        resPreset = preset;
+        resWidth = w;
+        resHeight = h;
+        resDpi = dpi;
+        etWidth.setText(String.valueOf(w));
+        etHeight.setText(String.valueOf(h));
+        etDpi.setText(String.valueOf(dpi));
+        saveResPrefs();
+        updatePresetButtons();
+    }
+
+    private void saveResPrefs() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putString(KEY_RES_PRESET, resPreset)
+                .putInt(KEY_RES_WIDTH, resWidth)
+                .putInt(KEY_RES_HEIGHT, resHeight)
+                .putInt(KEY_RES_DPI, resDpi)
+                .apply();
+    }
+
+    private boolean readAndValidateResInputs() {
+        try {
+            int w = Integer.parseInt(etWidth.getText().toString().trim());
+            int h = Integer.parseInt(etHeight.getText().toString().trim());
+            int d = Integer.parseInt(etDpi.getText().toString().trim());
+            if (w < 480 || w > 4320 || h < 800 || h > 7680 || d < 120 || d > 960) {
+                Toast.makeText(this, "参数超出安全范围（宽 480~4320，高 800~7680，DPI 120~960）", Toast.LENGTH_LONG).show();
+                return false;
+            }
+            if (w != resWidth || h != resHeight || d != resDpi) {
+                resPreset = "custom";
+            }
+            resWidth = w;
+            resHeight = h;
+            resDpi = d;
+            saveResPrefs();
+            updatePresetButtons();
+            return true;
+        } catch (NumberFormatException e) {
+            Toast.makeText(this, "请输入有效的数字分辨率和 DPI", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
+    private void applyResolutionFromInputs() {
+        if (shellService == null || busy) return;
+        if ("native".equals(resPreset)) {
+            resetResolution();
+            return;
+        }
+        if (!readAndValidateResInputs()) return;
+        busy = true;
+        updateUiState();
+        final int w = resWidth;
+        final int h = resHeight;
+        final int d = resDpi;
+        executor.execute(() -> {
+            String msg;
+            try {
+                shellService.runCommand("wm size " + w + "x" + h + " && wm density " + d);
+                shellService.runCommand("sleep 0.25 && [ -f " + ScriptTemplate.SCRIPT_PATH + " ] && sh " + ScriptTemplate.SCRIPT_PATH + " once");
+                msg = "已应用分辨率 " + w + "×" + h + " @ " + d + "dpi";
+            } catch (Exception e) {
+                msg = "应用失败: " + e.getMessage();
+            }
+            final String toastMsg = msg;
+            mainHandler.post(() -> {
+                busy = false;
+                Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
+                refreshStatus();
+            });
+        });
+    }
+
+    private void resetResolution() {
+        if (shellService == null || busy) return;
+        busy = true;
+        updateUiState();
+        executor.execute(() -> {
+            String msg;
+            try {
+                shellService.runCommand("wm size reset && wm density reset");
+                shellService.runCommand("sleep 0.25 && [ -f " + ScriptTemplate.SCRIPT_PATH + " ] && sh " + ScriptTemplate.SCRIPT_PATH + " once");
+                msg = "已恢复原生默认分辨率与 DPI";
+            } catch (Exception e) {
+                msg = "恢复失败: " + e.getMessage();
+            }
+            final String toastMsg = msg;
+            mainHandler.post(() -> {
+                busy = false;
+                Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
+                refreshStatus();
+            });
+        });
     }
 
     private void onForceRotateToggle(boolean enabled) {
@@ -528,6 +791,8 @@ public class MainActivity extends Activity {
             setButtonBg(btnPrimary, "#D97706");
             btnPrimary.setEnabled(!busy);
             btnCalibrate.setEnabled(false);
+            btnApplyRes.setEnabled(false);
+            btnResetRes.setEnabled(false);
             btnRefresh.setEnabled(true);
             return;
         }
@@ -541,6 +806,8 @@ public class MainActivity extends Activity {
             setButtonBg(btnPrimary, "#2563EB");
             btnPrimary.setEnabled(!busy);
             btnCalibrate.setEnabled(false);
+            btnApplyRes.setEnabled(false);
+            btnResetRes.setEnabled(false);
             btnRefresh.setEnabled(true);
             return;
         }
@@ -552,6 +819,8 @@ public class MainActivity extends Activity {
             setButtonBg(btnPrimary, "#334155");
             btnPrimary.setEnabled(false);
             btnCalibrate.setEnabled(false);
+            btnApplyRes.setEnabled(false);
+            btnResetRes.setEnabled(false);
             btnRefresh.setEnabled(true);
             return;
         }
@@ -561,6 +830,8 @@ public class MainActivity extends Activity {
 
         btnPrimary.setEnabled(!busy);
         btnCalibrate.setEnabled(!busy);
+        btnApplyRes.setEnabled(!busy);
+        btnResetRes.setEnabled(!busy);
         btnRefresh.setEnabled(!busy);
 
         if (busy) {
@@ -606,17 +877,32 @@ public class MainActivity extends Activity {
 
     private void startSyncDaemon() {
         if (shellService == null || busy) return;
+        if (autoApplyRes && !"native".equals(resPreset)) {
+            if (!readAndValidateResInputs()) return;
+        }
         busy = true;
         updateUiState();
         final int pRot = portraitRot;
         final int lRot = landscapeRot;
         final boolean needForce = forceAllApps;
+        final boolean needRes = autoApplyRes;
+        final String preset = resPreset;
+        final int w = resWidth;
+        final int h = resHeight;
+        final int d = resDpi;
         executor.execute(() -> {
             String msg;
             boolean started = false;
             try {
                 if (needForce) {
                     shellService.runCommand("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow");
+                }
+                if (needRes) {
+                    if ("native".equals(preset)) {
+                        shellService.runCommand("wm size reset && wm density reset");
+                    } else {
+                        shellService.runCommand("wm size " + w + "x" + h + " && wm density " + d);
+                    }
                 }
                 String script = ScriptTemplate.build(pRot, lRot);
                 boolean ok = shellService.writeScript(ScriptTemplate.SCRIPT_PATH, script);
@@ -652,10 +938,14 @@ public class MainActivity extends Activity {
         busy = true;
         updateUiState();
         stopForceService();
+        final boolean needResetRes = autoApplyRes;
         executor.execute(() -> {
             String msg;
             try {
                 String out = shellService.runCommand("sh " + ScriptTemplate.SCRIPT_PATH + " stop");
+                if (needResetRes) {
+                    shellService.runCommand("wm size reset && wm density reset");
+                }
                 msg = out.contains("Stopped") ? "已停止同步服务" : out;
             } catch (Exception e) {
                 msg = "停止失败: " + e.getMessage();
@@ -725,6 +1015,8 @@ public class MainActivity extends Activity {
         String pid = "";
         String stateLine = "";
         String mirrorLine = "";
+        String wmSizeLine = "";
+        String wmDensityLine = "";
         StringBuilder logBuilder = new StringBuilder();
         boolean inLog = false;
 
@@ -742,14 +1034,12 @@ public class MainActivity extends Activity {
                 pid = line.replace("Running (pid=", "").replace(")", "").trim();
             } else if (line.startsWith("STATE:")) {
                 stateLine = line.substring("STATE:".length()).trim();
-            } else if (line.startsWith("Current state")) {
-                int idx = line.indexOf(':');
-                if (idx >= 0) stateLine = line.substring(idx + 1).trim();
             } else if (line.startsWith("MIRROR:")) {
                 mirrorLine = line.substring("MIRROR:".length()).trim();
-            } else if (line.startsWith("Mirror transform")) {
-                int idx = line.indexOf(':');
-                if (idx >= 0) mirrorLine = line.substring(idx + 1).trim();
+            } else if (line.startsWith("WMSIZE:")) {
+                wmSizeLine = line.substring("WMSIZE:".length()).trim();
+            } else if (line.startsWith("WMDENSITY:")) {
+                wmDensityLine = line.substring("WMDENSITY:".length()).trim();
             } else if (line.equals("LOG_BEGIN") || line.startsWith("--- Recent log")) {
                 inLog = true;
             }
@@ -757,6 +1047,7 @@ public class MainActivity extends Activity {
 
         final boolean fRunning = running;
         final String fPid = pid;
+        final String fResSummary = formatResSummary(wmSizeLine, wmDensityLine);
         final String fDisplaySummary = formatDisplaySummary(stateLine, mirrorLine);
         final String fLog = logBuilder.length() > 0 ? logBuilder.toString() : "暂无日志";
 
@@ -770,10 +1061,34 @@ public class MainActivity extends Activity {
                 tvDaemonStatus.setText("未运行");
                 tvDaemonStatus.setTextColor(Color.parseColor("#F87171"));
             }
+            tvResolutionInfo.setText(fResSummary);
             tvDisplayInfo.setText(fDisplaySummary);
             tvLog.setText(fLog);
             updateUiState();
         });
+    }
+
+    private String formatResSummary(String wmSizeLine, String wmDensityLine) {
+        String size = extractLastValue(wmSizeLine, "Override size:", "Physical size:");
+        String density = extractLastValue(wmDensityLine, "Override density:", "Physical density:");
+        boolean overridden = wmSizeLine.contains("Override size:") || wmDensityLine.contains("Override density:");
+        if (size.isEmpty() && density.isEmpty()) return "未获取";
+        return (size.isEmpty() ? "?" : size) + " @ " + (density.isEmpty() ? "?" : density) + "dpi"
+                + (overridden ? "（已修改）" : "（原生）");
+    }
+
+    private String extractLastValue(String raw, String preferredPrefix, String fallbackPrefix) {
+        String prefVal = "";
+        String fbVal = "";
+        for (String part : raw.split(";")) {
+            String t = part.trim();
+            if (t.startsWith(preferredPrefix)) {
+                prefVal = t.substring(preferredPrefix.length()).trim();
+            } else if (t.startsWith(fallbackPrefix)) {
+                fbVal = t.substring(fallbackPrefix.length()).trim();
+            }
+        }
+        return !prefVal.isEmpty() ? prefVal : fbVal;
     }
 
     private String formatDisplaySummary(String stateLine, String mirrorLine) {

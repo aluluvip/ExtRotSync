@@ -180,6 +180,8 @@ public final class ScriptTemplate {
                 + "        fi\n"
                 + "        echo \"STATE:$(get_state)\"\n"
                 + "        echo \"MIRROR:$(get_mirror_transform)\"\n"
+                + "        echo \"WMSIZE:$(wm size 2>/dev/null | tr '\\n' ';')\"\n"
+                + "        echo \"WMDENSITY:$(wm density 2>/dev/null | tr '\\n' ';')\"\n"
                 + "        echo \"LOG_BEGIN\"\n"
                 + "        tail -n 12 \"$LOG_FILE\" 2>/dev/null\n"
                 + "        ;;\n"
