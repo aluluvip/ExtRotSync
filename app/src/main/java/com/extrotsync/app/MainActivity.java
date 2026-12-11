@@ -9,16 +9,19 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -33,6 +36,7 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "ext_rot_sync_prefs";
     private static final String KEY_PORTRAIT_ROT = "portrait_rot";
     private static final String KEY_LANDSCAPE_ROT = "landscape_rot";
+    private static final String KEY_FORCE_ALL_APPS = "force_all_apps";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -44,6 +48,7 @@ public class MainActivity extends Activity {
 
     private int portraitRot = 3;
     private int landscapeRot = 0;
+    private boolean forceAllApps = true;
 
     private TextView tvShizukuStatus;
     private TextView tvDaemonStatus;
@@ -56,6 +61,7 @@ public class MainActivity extends Activity {
     private Button btnPort90;
     private Button btnLand0;
     private Button btnLand180;
+    private Switch swForceRotate;
 
     private Shizuku.UserServiceArgs userServiceArgs;
 
@@ -109,6 +115,7 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         portraitRot = prefs.getInt(KEY_PORTRAIT_ROT, 3);
         landscapeRot = prefs.getInt(KEY_LANDSCAPE_ROT, 0);
+        forceAllApps = prefs.getBoolean(KEY_FORCE_ALL_APPS, true);
 
         userServiceArgs = new Shizuku.UserServiceArgs(
                 new ComponentName(this, ShellUserService.class))
@@ -174,7 +181,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("自动同步外接便携屏横竖方向并防画面偏移");
+        subtitle.setText("自动同步外接便携屏横竖方向并防画面偏移（v" + BuildConfig.VERSION_NAME + "）");
         subtitle.setTextColor(Color.parseColor("#8D99AE"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setPadding(0, dp(4), 0, dp(18));
@@ -217,6 +224,41 @@ public class MainActivity extends Activity {
         halfRight.leftMargin = dp(6);
         secRow.addView(btnRefresh, halfRight);
         btnRefresh.setOnClickListener(v -> refreshStatus());
+
+        // Force Rotate Card (for portrait-locked apps like Douyin)
+        LinearLayout forceCard = makeCard();
+        LinearLayout.LayoutParams forceCardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        forceCardLp.topMargin = dp(16);
+        root.addView(forceCard, forceCardLp);
+
+        LinearLayout forceRow = new LinearLayout(this);
+        forceRow.setOrientation(LinearLayout.HORIZONTAL);
+        forceRow.setGravity(Gravity.CENTER_VERTICAL);
+        forceCard.addView(forceRow);
+
+        LinearLayout forceTextCol = new LinearLayout(this);
+        forceTextCol.setOrientation(LinearLayout.VERTICAL);
+        forceRow.addView(forceTextCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView forceTitle = new TextView(this);
+        forceTitle.setText("强制全应用自动旋转");
+        forceTitle.setTextColor(Color.parseColor("#E2E8F0"));
+        forceTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        forceTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        forceTextCol.addView(forceTitle);
+
+        TextView forceDesc = new TextView(this);
+        forceDesc.setText("让抖音等锁竖屏 App 也能横竖旋转（无需开 SecondScreen）");
+        forceDesc.setTextColor(Color.parseColor("#94A3B8"));
+        forceDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        forceDesc.setPadding(0, dp(3), dp(8), 0);
+        forceTextCol.addView(forceDesc);
+
+        swForceRotate = new Switch(this);
+        swForceRotate.setChecked(forceAllApps);
+        swForceRotate.setOnCheckedChangeListener((buttonView, isChecked) -> onForceRotateToggle(isChecked));
+        forceRow.addView(swForceRotate);
 
         // Angle Settings Card
         LinearLayout angleCard = makeCard();
@@ -367,6 +409,62 @@ public class MainActivity extends Activity {
         setButtonBg(btnLand180, landscapeRot == 2 ? "#2563EB" : "#1E293B");
     }
 
+    private void onForceRotateToggle(boolean enabled) {
+        forceAllApps = enabled;
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(KEY_FORCE_ALL_APPS, enabled).apply();
+        if (enabled) {
+            if (daemonRunning) {
+                ensureOverlayAndStartForceService();
+            }
+        } else {
+            stopForceService();
+        }
+    }
+
+    private void ensureOverlayAndStartForceService() {
+        if (Settings.canDrawOverlays(this)) {
+            startForceService();
+            return;
+        }
+        if (shellService != null) {
+            executor.execute(() -> {
+                try {
+                    shellService.runCommand("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow");
+                } catch (Exception ignored) {
+                }
+                mainHandler.post(() -> {
+                    if (Settings.canDrawOverlays(MainActivity.this)) {
+                        startForceService();
+                    } else {
+                        Toast.makeText(MainActivity.this, "请授予悬浮窗权限以启用强制全应用旋转", Toast.LENGTH_LONG).show();
+                        Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    }
+                });
+            });
+        } else {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        }
+    }
+
+    private void startForceService() {
+        try {
+            startForegroundService(new Intent(this, ForceRotateService.class));
+        } catch (Throwable t) {
+            Toast.makeText(this, "启动强制旋转服务失败: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void stopForceService() {
+        try {
+            stopService(new Intent(this, ForceRotateService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void setPortraitRot(int rot) {
         if (portraitRot == rot) return;
         portraitRot = rot;
@@ -512,23 +610,37 @@ public class MainActivity extends Activity {
         updateUiState();
         final int pRot = portraitRot;
         final int lRot = landscapeRot;
+        final boolean needForce = forceAllApps;
         executor.execute(() -> {
             String msg;
+            boolean started = false;
             try {
+                if (needForce) {
+                    shellService.runCommand("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow");
+                }
                 String script = ScriptTemplate.build(pRot, lRot);
                 boolean ok = shellService.writeScript(ScriptTemplate.SCRIPT_PATH, script);
                 if (!ok) {
                     msg = "写入脚本失败";
                 } else {
                     String out = shellService.runCommand("sh " + ScriptTemplate.SCRIPT_PATH + " start");
-                    msg = out.contains("Started") ? "已启用自动旋转同步" : ("启动结果: " + out);
+                    started = out.contains("Started");
+                    msg = started ? "已启用自动旋转同步" : ("启动结果: " + out);
                 }
             } catch (Exception e) {
                 msg = "执行失败: " + e.getMessage();
             }
             final String toastMsg = msg;
+            final boolean fStarted = started;
             mainHandler.post(() -> {
                 busy = false;
+                if (fStarted) {
+                    if (needForce) {
+                        ensureOverlayAndStartForceService();
+                    } else {
+                        stopForceService();
+                    }
+                }
                 Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show();
                 refreshStatus();
             });
@@ -539,6 +651,7 @@ public class MainActivity extends Activity {
         if (shellService == null || busy) return;
         busy = true;
         updateUiState();
+        stopForceService();
         executor.execute(() -> {
             String msg;
             try {
@@ -592,7 +705,6 @@ public class MainActivity extends Activity {
         }
         executor.execute(() -> {
             try {
-                // Ensure script exists for status query; if missing, write it first
                 String check = shellService.runCommand("[ -f " + ScriptTemplate.SCRIPT_PATH + " ] && echo OK || echo NO");
                 if (!check.contains("OK")) {
                     shellService.writeScript(ScriptTemplate.SCRIPT_PATH, ScriptTemplate.build(portraitRot, landscapeRot));
@@ -651,7 +763,8 @@ public class MainActivity extends Activity {
         mainHandler.post(() -> {
             daemonRunning = fRunning;
             if (fRunning) {
-                tvDaemonStatus.setText("运行中（PID " + fPid + "）");
+                String forceTag = ForceRotateService.isRunning ? " + 强制全应用旋转" : "";
+                tvDaemonStatus.setText("运行中（PID " + fPid + forceTag + "）");
                 tvDaemonStatus.setTextColor(Color.parseColor("#4ADE80"));
             } else {
                 tvDaemonStatus.setText("未运行");
